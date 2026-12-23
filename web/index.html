@@ -17,13 +17,14 @@
         </div>
         <p class="subtitle">Check concurrent histories for bugs, pinpoint the exact conflicting operations, and verify protocol fixes.</p>
       </div>
+      <button id="btn-theme" class="btn btn-soft btn-sm" type="button" aria-label="Toggle dark mode">Dark mode</button>
     </header>
 
     <div id="error-banner" class="alert alert-error hidden" role="alert"></div>
 
     <!-- STEP 1: PICK EXAMPLE OR SIMULATE -->
     <section class="card">
-      <div class="step-label">1. Pick a trace example or simulate a distributed protocol</div>
+      <div class="step-label">1. Pick a trace example, simulate a fault, or drop a trace file</div>
 
       <div class="group-title">History Examples</div>
       <div id="preset-pills" class="pill-row"></div>
@@ -33,8 +34,13 @@
 
       <p id="scenario-desc" class="muted"></p>
 
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop trace file here or click to browse">
+        <input id="trace-file" type="file" accept=".json,.jsonl,.csv,.txt" class="hidden" />
+        <span>Drop a <strong>JSON</strong>, <strong>Porcupine</strong>, <strong>Jepsen JSONL</strong>, or <strong>CSV</strong> trace here — or click to browse</span>
+      </div>
+
       <details class="disclosure">
-        <summary>Edit or paste your own trace (JSON, Porcupine, Jepsen JSONL, CSV) / Export</summary>
+        <summary>Edit or paste trace manually / Export</summary>
         <div class="disclosure-body">
           <div class="inline-bar">
             <label for="model-select">Object model:</label>
@@ -47,6 +53,7 @@
               <option value="csv">CSV</option>
             </select>
             <button id="btn-export" class="btn btn-soft" type="button">Export</button>
+            <button id="btn-copy-trace" class="btn btn-soft" type="button">Copy</button>
           </div>
           <textarea id="history-editor" rows="10" spellcheck="false" aria-label="Concurrent history source"></textarea>
         </div>

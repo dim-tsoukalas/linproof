@@ -29,6 +29,31 @@
     el.classList.remove("hidden");
   }
 
+  async function copyText(btn, text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      const old = btn.textContent;
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = old; }, 1400);
+    } catch {
+      showError("Clipboard copy blocked by browser; please copy manually.");
+    }
+  }
+
+  function initTheme() {
+    const saved = localStorage.getItem("linproof-theme") || "light";
+    const apply = (t) => {
+      document.documentElement.setAttribute("data-theme", t);
+      $("btn-theme").textContent = t === "dark" ? "Light mode" : "Dark mode";
+      localStorage.setItem("linproof-theme", t);
+    };
+    apply(saved);
+    $("btn-theme").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+      apply(cur === "dark" ? "light" : "dark");
+    });
+  }
+
   async function apiGet(url) {
     const r = await fetch(url);
     const d = await r.json();
@@ -84,14 +109,14 @@
     for (let i = 0; i <= 5; i++) {
       const t = minT + (span * i) / 5;
       const x = xOf(t);
-      parts.push(`<line x1="${x}" y1="${padTop - 6}" x2="${x}" y2="${height - 10}" stroke="#e2e8f0" stroke-dasharray="3 3" />`);
+      parts.push(`<line x1="${x}" y1="${padTop - 6}" x2="${x}" y2="${height - 10}" stroke="#94a3b8" stroke-opacity="0.25" stroke-dasharray="3 3" />`);
       parts.push(`<text x="${x}" y="15" fill="#64748b" font-size="11" text-anchor="middle" font-family="monospace">t=${Number(t.toFixed(1))}</text>`);
     }
 
     clients.forEach((c, idx) => {
       const y = padTop + idx * laneH;
-      parts.push(`<text x="10" y="${y + laneH / 2 + 4}" fill="#334155" font-size="12" font-weight="700" font-family="monospace">${esc(c)}</text>`);
-      parts.push(`<line x1="${padLeft}" y1="${y + laneH}" x2="${width - padRight}" y2="${y + laneH}" stroke="#eef2f7" />`);
+      parts.push(`<text x="10" y="${y + laneH / 2 + 4}" fill="#64748b" font-size="12" font-weight="700" font-family="monospace">${esc(c)}</text>`);
+      parts.push(`<line x1="${padLeft}" y1="${y + laneH}" x2="${width - padRight}" y2="${y + laneH}" stroke="#94a3b8" stroke-opacity="0.18" />`);
     });
 
     ops.forEach((op, idx) => {
@@ -178,7 +203,6 @@
 
     renderTimeline(data);
 
-    // Consistency hierarchy (collapsed)
     $("strongest-label").textContent = hier.strongest_model || "—";
     const tiers = [
       { k: "Linearizability", ok: lin.linearizable === true },
@@ -199,7 +223,6 @@
       )
       .join("")}</div>`;
 
-    // Proof / Conflict details (collapsed)
     if (lin.linearizable === true) {
       const steps = lin.global_linearization || [];
       $("detail-content").innerHTML = `<table class="simple-table">
@@ -313,7 +336,12 @@
         num_seeds: 10,
       });
       const box = $("repair-result");
-      box.textContent = `Verified across ${rv.num_seeds} random seeds: before fix ${rv.before_passed}/${rv.num_seeds} passed → after fix ${rv.after_passed}/${rv.num_seeds} linearizable.`;
+      const dots = (rv.seed_results || [])
+        .map((s) => `<span class="seed-dot ${s.after_linearizable ? "" : "fail"}" title="Seed ${s.seed}: ${s.before_linearizable ? "PASS" : "FAIL"} → ${s.after_linearizable ? "PASS" : "FAIL"}"></span>`)
+        .join("");
+      box.innerHTML = `
+        <div><strong>Verified across ${rv.num_seeds} random seeds:</strong> Before fix <strong>${rv.before_passed}/${rv.num_seeds}</strong> passed &rarr; After fix <strong>${rv.after_passed}/${rv.num_seeds}</strong> linearizable</div>
+        <div class="seed-bar">${dots}</div>`;
       box.classList.remove("hidden");
       if (rv.sample_analysis) {
         renderAnalysis(rv.sample_analysis, true);
@@ -323,7 +351,56 @@
     }
   }
 
+  async function verifyRawText(raw, sourceLabel = null) {
+    showError("");
+    try {
+      const model = $("model-select").value;
+      let payload = { raw, model };
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          payload = { history: parsed, model: parsed.model || model };
+        }
+      } catch {}
+      const data = await apiPost("/api/analyze", payload);
+      if (sourceLabel) {
+        state.activeProtocol = null;
+        $("repair-card").classList.add("hidden");
+        $("repair-result").classList.add("hidden");
+        $("sim-params-disclosure").classList.add("hidden");
+        document.querySelectorAll(".pill-btn").forEach((b) => b.classList.remove("active"));
+        $("scenario-desc").textContent = `Loaded trace from ${sourceLabel}.`;
+      }
+      renderAnalysis(data, Boolean(sourceLabel));
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  function setupDropzone() {
+    const dz = $("dropzone");
+    const fileInp = $("trace-file");
+    const handleFile = async (f) => {
+      const txt = await f.text();
+      await verifyRawText(txt.trim(), f.name);
+    };
+    dz.addEventListener("click", () => fileInp.click());
+    dz.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") fileInp.click(); });
+    fileInp.addEventListener("change", () => { if (fileInp.files && fileInp.files[0]) handleFile(fileInp.files[0]); });
+    dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("dragover"); });
+    dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+    dz.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dz.classList.remove("dragover");
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleFile(e.dataTransfer.files[0]);
+      }
+    });
+  }
+
   async function init() {
+    initTheme();
+    setupDropzone();
     try {
       const meta = await apiGet("/api/meta");
       state.meta = meta;
@@ -350,25 +427,8 @@
         if (state.activeProtocol) runProtocol(state.activeProtocol, readSimParams());
       });
       $("btn-verify-repair").addEventListener("click", verifyRepair);
-
-      $("btn-verify-custom").addEventListener("click", async () => {
-        showError("");
-        try {
-          const raw = $("history-editor").value.trim();
-          const model = $("model-select").value;
-          let payload = { raw, model };
-          try {
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-              payload = { history: parsed, model };
-            }
-          } catch {}
-          const data = await apiPost("/api/analyze", payload);
-          renderAnalysis(data, false);
-        } catch (err) {
-          showError(err.message);
-        }
-      });
+      $("btn-verify-custom").addEventListener("click", () => verifyRawText($("history-editor").value.trim()));
+      $("btn-copy-trace").addEventListener("click", () => copyText($("btn-copy-trace"), $("history-editor").value));
 
       $("btn-export").addEventListener("click", async () => {
         if (!state.currentAnalysis) return;

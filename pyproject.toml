@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "linproof"
+version = "1.0.0"
+description = "Local WGL linearizability verifier, consistency hierarchy auditor, minimal witness extractor, and distributed fault simulator"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+linproof = "linproof.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["linproof*"]
