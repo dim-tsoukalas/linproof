@@ -364,6 +364,69 @@ def compute_linearization_points(
     return out
 
 
+def _preserves_dataflow(
+    candidate: List[Operation],
+    original_ops: List[Operation],
+    model: ObjectModel,
+    initial_state: Any,
+) -> bool:
+    """Return True if removing an operation did not create artificial thin-air reads/dequeues.
+
+    If a value observed in `candidate` was originally produced by some operation in `original_ops`
+    (rather than coming from `initial_state` or being genuinely thin-air in `original_ops`),
+    at least one producer of that value must remain in `candidate`.
+    """
+    mname = model.name
+
+    if mname in ("kv", "cas_kv"):
+        def _written_vals(op_list: List[Operation]) -> Set[Any]:
+            vals: Set[Any] = set()
+            for o in op_list:
+                if o.op in ("write", "put", "set") and o.args:
+                    vals.add(o.args[0])
+                elif o.op == "cas" and o.result in (True, "ok") and len(o.args) >= 2:
+                    vals.add(o.args[1])
+                elif o.status == "info" and o.op in ("write", "put", "set") and o.args:
+                    vals.add(o.args[0])
+            return vals
+
+        orig_written = _written_vals(original_ops)
+        cand_written = _written_vals(candidate)
+
+        for o in candidate:
+            if o.op in ("read", "get") and o.result != initial_state:
+                if o.result in orig_written and o.result not in cand_written:
+                    return False
+            elif o.op == "cas" and o.result in (True, "ok") and len(o.args) >= 2:
+                expected = o.args[0]
+                if expected != initial_state and expected in orig_written and expected not in cand_written:
+                    return False
+        return True
+
+    if mname == "queue":
+        init_items = set(initial_state) if isinstance(initial_state, (tuple, list, frozenset)) else set()
+        orig_enq = {o.args[0] for o in original_ops if o.op in ("enqueue", "push") and o.args}
+        cand_enq = {o.args[0] for o in candidate if o.op in ("enqueue", "push") and o.args}
+        for o in candidate:
+            if o.op in ("dequeue", "pop") and o.result is not None and o.result not in init_items:
+                if o.result in orig_enq and o.result not in cand_enq:
+                    return False
+        return True
+
+    if mname == "set":
+        init_items = set(initial_state) if isinstance(initial_state, (tuple, list, frozenset)) else set()
+        orig_added = {o.args[0] for o in original_ops if o.op == "add" and o.args}
+        cand_added = {o.args[0] for o in candidate if o.op == "add" and o.args}
+        for o in candidate:
+            if o.op in ("contains", "remove") and o.result is True and o.args:
+                elem = o.args[0]
+                if elem not in init_items and elem in orig_added and elem not in cand_added:
+                    return False
+        return True
+
+    return True
+
+
 def _extract_minimal_witness(
     ops: List[Operation],
     model: ObjectModel,
@@ -371,33 +434,44 @@ def _extract_minimal_witness(
     options: Dict[str, Any],
     max_states: int = 80_000,
 ) -> Tuple[List[Operation], bool]:
-    """Deletion-based 1-minimal unsatisfiable subhistory (MUS) extractor.
+    """Deletion-based data-flow-preserving 1-minimal unsatisfiable subhistory (MUS) extractor.
 
     Theorem: Removing any optional 'info' or 'fail' op from a non-linearizable history
     always preserves non-linearizability, so every 1-minimal core consists solely of 'ok' ops.
+    We try deleting read-only ops first and reject deletions that would introduce artificial
+    thin-air values not present in the original history.
     """
     ok_core = [op for op in ops if op.status == "ok"]
     if not ok_core:
         return ([], False)
 
-    verified_minimal = True
-    i = 0
-    while i < len(ok_core):
-        candidate = ok_core[:i] + ok_core[i + 1 :]
-        if not candidate:
-            i += 1
-            continue
-        status, _, _ = _wgl_solve_partition(
-            candidate, model, initial_state, options, max_states=max_states
+    # Order deletion attempts: non-mutating / later ops first so minimal witnesses preserve
+    # the root-cause writers and drop extraneous observer reads first.
+    def _try_order(core_list: List[Operation]) -> List[int]:
+        return sorted(
+            range(len(core_list)),
+            key=lambda idx: (0 if model.is_read_only(core_list[idx]) else 1, -idx),
         )
-        if status == "non_linearizable":
-            ok_core = candidate
-        elif status == "timeout":
-            verified_minimal = False
-            i += 1
-        else:
-            # Removing ok_core[i] makes it linearizable => ok_core[i] is necessary
-            i += 1
+
+    verified_minimal = True
+    changed = True
+    while changed and len(ok_core) > 1:
+        changed = False
+        for idx in _try_order(ok_core):
+            candidate = ok_core[:idx] + ok_core[idx + 1 :]
+            if not candidate:
+                continue
+            if not _preserves_dataflow(candidate, ops, model, initial_state):
+                continue
+            status, _, _ = _wgl_solve_partition(
+                candidate, model, initial_state, options, max_states=max_states
+            )
+            if status == "non_linearizable":
+                ok_core = candidate
+                changed = True
+                break
+            elif status == "timeout":
+                verified_minimal = False
 
     return (ok_core, verified_minimal)
 

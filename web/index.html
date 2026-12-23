@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LinProof — Local Linearizability &amp; Consistency Model Workbench</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">LP</div>
+      <div>
+        <h1>LinProof</h1>
+        <p class="subtitle">Local Linearizability, Consistency Hierarchy &amp; Distributed Fault Workbench</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Workbench views">
+      <button class="tab active" role="tab" aria-selected="true" data-tab="verifier">History Verifier</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="simulator">Protocol Simulator &amp; Repair</button>
+    </nav>
+    <div class="topbar-meta">
+      <span class="pill pill-local">100% Local · Zero Cloud</span>
+      <span id="version-badge" class="pill">v1.0.0</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="error-banner" class="banner banner-error hidden" role="alert"></div>
+
+    <!-- VERIFIER TAB -->
+    <section id="tab-verifier" class="tab-panel active">
+      <div class="layout-split">
+        <aside class="panel sidebar">
+          <div class="panel-header">
+            <h2>Presets &amp; Input</h2>
+          </div>
+
+          <div class="field-group">
+            <label for="preset-select">Benchmark Preset</label>
+            <select id="preset-select"></select>
+            <p id="preset-desc" class="hint"></p>
+          </div>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label for="model-select">Object Model</label>
+              <select id="model-select"></select>
+            </div>
+            <div class="field-group">
+              <label for="export-format">Export As</label>
+              <div class="inline-actions">
+                <select id="export-format">
+                  <option value="json">JSON</option>
+                  <option value="porcupine">Porcupine</option>
+                  <option value="jepsen">Jepsen JSONL</option>
+                  <option value="csv">CSV</option>
+                </select>
+                <button id="btn-export" class="btn btn-secondary" type="button">Export</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <div class="label-row">
+              <label for="history-editor">History Input (JSON, Porcupine, Jepsen JSONL, or CSV)</label>
+              <button id="btn-format" class="btn-link" type="button">Format JSON</button>
+            </div>
+            <textarea id="history-editor" spellcheck="false" rows="16" aria-label="Concurrent history source"></textarea>
+          </div>
+
+          <div class="button-row">
+            <button id="btn-analyze" class="btn btn-primary" type="button">Verify History</button>
+            <button id="btn-load-preset" class="btn btn-secondary" type="button">Reset Preset</button>
+          </div>
+        </aside>
+
+        <div class="main-col">
+          <!-- Verdict & Consistency Hierarchy -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 id="history-title">Verification Verdict</h2>
+                <p id="history-stats" class="hint"></p>
+              </div>
+              <div id="verdict-badge" class="verdict-badge">—</div>
+            </div>
+
+            <div class="hierarchy-grid" id="hierarchy-grid"></div>
+          </section>
+
+          <!-- Interactive Swimlane Timeline -->
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>Concurrent Execution Timeline</h2>
+                <p class="hint">Swimlanes show invocation-to-response intervals. Click any operation bar to inspect details.</p>
+              </div>
+              <div class="legend">
+                <span class="legend-item"><span class="swatch swatch-ok"></span>Normal</span>
+                <span class="legend-item"><span class="swatch swatch-lin"></span>Linearization Point</span>
+                <span class="legend-item"><span class="swatch swatch-witness"></span>Minimal Witness Core</span>
+                <span class="legend-item"><span class="swatch swatch-info"></span>Indeterminate (:info)</span>
+              </div>
+            </div>
+            <div id="timeline-wrap" class="timeline-wrap"></div>
+            <div id="op-inspector" class="op-inspector hidden"></div>
+          </section>
+
+          <!-- Witness OR Linearization Order -->
+          <section class="panel" id="detail-panel">
+            <div class="panel-header">
+              <h2 id="detail-title">Linearization Proof / Conflict Witness</h2>
+            </div>
+            <div id="detail-content"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- SIMULATOR TAB -->
+    <section id="tab-simulator" class="tab-panel hidden">
+      <div class="layout-split">
+        <aside class="panel sidebar">
+          <div class="panel-header">
+            <h2>Fault Protocol Simulator</h2>
+          </div>
+
+          <div class="field-group">
+            <label for="protocol-select">Distributed Protocol</label>
+            <select id="protocol-select"></select>
+            <p id="protocol-summary" class="hint"></p>
+          </div>
+
+          <form id="sim-params-form" class="sim-params"></form>
+
+          <div class="button-row">
+            <button id="btn-simulate" class="btn btn-primary" type="button">Simulate &amp; Verify</button>
+            <button id="btn-verify-repair" class="btn btn-accent" type="button">Verify Repair (10 Seeds)</button>
+          </div>
+          <div class="button-row">
+            <button id="btn-send-to-editor" class="btn btn-secondary" type="button" disabled>Open Trace in Verifier</button>
+          </div>
+        </aside>
+
+        <div class="main-col">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 id="sim-title">Simulation Verdict</h2>
+                <p id="sim-stats" class="hint">Run a distributed fault scenario to reproduce real consistency anomalies and verify the fix.</p>
+              </div>
+              <div id="sim-verdict-badge" class="verdict-badge">—</div>
+            </div>
+            <div id="sim-recommendation" class="recommendation-box hidden"></div>
+            <div id="sim-repair-results" class="repair-box hidden"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Simulated Execution Timeline</h2>
+            </div>
+            <div id="sim-timeline-wrap" class="timeline-wrap"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Diagnosis &amp; Proof Details</h2>
+            </div>
+            <div id="sim-detail-content"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

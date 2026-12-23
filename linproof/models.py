@@ -554,8 +554,10 @@ class CounterModel(ObjectModel):
         if kind == "inc":
             delta = int(op.args[0]) if len(op.args) >= 1 else 1
             nxt = state + delta
-            if op.result in (None, "ok", True):
+            if op.result is None or op.result == "ok" or op.result is True:
                 return (True, nxt)
+            if isinstance(op.result, bool):
+                return (False, state)
             return (op.result == nxt, nxt)
         if kind == "dec":
             delta = int(op.args[0]) if len(op.args) >= 1 else 1
@@ -564,7 +566,7 @@ class CounterModel(ObjectModel):
                     return (True, state)
                 return (False, state)
             nxt = state - delta
-            if op.result in (None, "ok", True):
+            if op.result is None or op.result == "ok" or op.result is True:
                 return (True, nxt)
             if op.result is False:
                 return (False, state)
