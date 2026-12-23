@@ -4,10 +4,19 @@
   const state = {
     meta: null,
     currentAnalysis: null,
-    lastSimPayload: null,
+    activeProtocol: null,
+    activeParams: null,
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function esc(s) {
+    return String(s ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
 
   function showError(msg) {
     const el = $("error-banner");
@@ -21,100 +30,32 @@
   }
 
   async function apiGet(url) {
-    const resp = await fetch(url);
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    return data;
+    const r = await fetch(url);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
   }
 
   async function apiPost(url, body) {
-    const resp = await fetch(url, {
+    const r = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    return data;
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    return d;
   }
 
-  function escapeHtml(s) {
-    return String(s ?? "")
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
-  }
-
-  function setVerdictBadge(el, lin) {
-    el.classList.remove("verdict-ok", "verdict-fail", "verdict-warn");
-    if (lin.linearizable === true) {
-      el.textContent = "LINEARIZABLE";
-      el.classList.add("verdict-ok");
-    } else if (lin.linearizable === false) {
-      el.textContent = "NON-LINEARIZABLE";
-      el.classList.add("verdict-fail");
-    } else {
-      el.textContent = "INDETERMINATE (TIMEOUT)";
-      el.classList.add("verdict-warn");
-    }
-  }
-
-  function renderHierarchy(hier, lin) {
-    const grid = $("hierarchy-grid");
-    const cards = [
-      {
-        name: "Linearizability",
-        ok: lin.linearizable === true,
-        status: lin.linearizable === true ? "Satisfied" : lin.linearizable === false ? "Violated" : "Timeout",
-        note: `${lin.total_states_explored} states · ${lin.elapsed_ms} ms`,
-      },
-      {
-        name: "Sequential Consistency",
-        ok: Boolean(hier.sequential?.satisfied),
-        status: hier.sequential?.satisfied ? "Satisfied" : "Violated",
-        note: hier.sequential?.explanation || "",
-      },
-      {
-        name: "Causal Consistency",
-        ok: Boolean(hier.causal?.satisfied),
-        status: hier.causal?.satisfied ? "Satisfied" : "Violated",
-        note: hier.causal?.explanation || "",
-      },
-    ];
-
-    if (hier.session?.applicable) {
-      cards.push({
-        name: "Read-Your-Writes",
-        ok: Boolean(hier.session.read_your_writes?.satisfied),
-        status: hier.session.read_your_writes?.satisfied ? "Satisfied" : "Violated",
-        note: `${(hier.session.read_your_writes?.violations || []).length} violation(s)`,
-      });
-      cards.push({
-        name: "Monotonic Reads",
-        ok: Boolean(hier.session.monotonic_reads?.satisfied),
-        status: hier.session.monotonic_reads?.satisfied ? "Satisfied" : "Violated",
-        note: `${(hier.session.monotonic_reads?.violations || []).length} violation(s)`,
-      });
-    }
-
-    grid.innerHTML = cards
-      .map(
-        (c) => `
-      <div class="tier-card ${c.ok ? "tier-ok" : "tier-fail"}">
-        <div class="tier-name">${escapeHtml(c.name)}</div>
-        <div class="tier-status">${escapeHtml(c.status)}</div>
-        <div class="tier-note">${escapeHtml(c.note)}</div>
-      </div>`
-      )
-      .join("");
-  }
-
-  function renderTimeline(container, analysis, inspectorEl) {
+  function renderTimeline(analysis) {
+    const container = $("timeline-wrap");
+    const inspector = $("op-inspector");
     const ops = analysis.history.operations || [];
     const lin = analysis.linearizability;
+    inspector.classList.add("hidden");
+
     if (!ops.length) {
-      container.innerHTML = '<p class="hint">No operations in history.</p>';
+      container.innerHTML = '<p class="muted">No operations in this trace.</p>';
       return;
     }
 
@@ -124,417 +65,328 @@
     }
 
     const minT = Math.min(...ops.map((o) => o.start));
-    const maxEnd = Math.max(
-      ...ops.map((o) => (o.end != null ? o.end : o.start + 10)),
-      minT + 10
-    );
+    const maxEnd = Math.max(...ops.map((o) => (o.end != null ? o.end : o.start + 10)), minT + 10);
     const span = Math.max(maxEnd - minT, 1);
 
-    const padLeft = 72;
-    const padRight = 28;
-    const padTop = 30;
-    const laneH = 48;
-    const width = 920;
-    const height = padTop + clients.length * laneH + 24;
+    const padLeft = 64;
+    const padRight = 24;
+    const padTop = 28;
+    const laneH = 44;
+    const width = 820;
+    const height = padTop + clients.length * laneH + 16;
     const plotW = width - padLeft - padRight;
-
     const xOf = (t) => padLeft + ((t - minT) / span) * plotW;
+
     const witnessSet = new Set(lin.minimal_witness_op_ids || []);
     const linPoints = lin.linearization_points || {};
+    const parts = [`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Concurrent timeline">`];
 
-    const parts = [];
-    parts.push(`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Concurrent operation timeline">`);
-
-    // Vertical time ticks
-    const tickCount = 6;
-    for (let i = 0; i <= tickCount; i++) {
-      const t = minT + (span * i) / tickCount;
+    for (let i = 0; i <= 5; i++) {
+      const t = minT + (span * i) / 5;
       const x = xOf(t);
-      parts.push(`<line x1="${x}" y1="${padTop - 8}" x2="${x}" y2="${height - 16}" stroke="#223052" stroke-dasharray="3 3" />`);
-      parts.push(`<text x="${x}" y="16" fill="#93a4c7" font-size="11" text-anchor="middle" font-family="monospace">t=${Number(t.toFixed(1))}</text>`);
+      parts.push(`<line x1="${x}" y1="${padTop - 6}" x2="${x}" y2="${height - 10}" stroke="#e2e8f0" stroke-dasharray="3 3" />`);
+      parts.push(`<text x="${x}" y="15" fill="#64748b" font-size="11" text-anchor="middle" font-family="monospace">t=${Number(t.toFixed(1))}</text>`);
     }
 
-    // Swimlanes
-    clients.forEach((client, idx) => {
+    clients.forEach((c, idx) => {
       const y = padTop + idx * laneH;
-      parts.push(`<rect x="0" y="${y}" width="${width}" height="${laneH}" fill="${idx % 2 === 0 ? "rgba(255,255,255,0.015)" : "transparent"}" />`);
-      parts.push(`<text x="12" y="${y + laneH / 2 + 4}" fill="#e6ecf8" font-size="12" font-weight="700" font-family="monospace">${escapeHtml(client)}</text>`);
-      parts.push(`<line x1="${padLeft}" y1="${y + laneH}" x2="${width - padRight}" y2="${y + laneH}" stroke="#1c2744" />`);
+      parts.push(`<text x="10" y="${y + laneH / 2 + 4}" fill="#334155" font-size="12" font-weight="700" font-family="monospace">${esc(c)}</text>`);
+      parts.push(`<line x1="${padLeft}" y1="${y + laneH}" x2="${width - padRight}" y2="${y + laneH}" stroke="#eef2f7" />`);
     });
 
-    // Operations
     ops.forEach((op, idx) => {
-      const laneIdx = clients.indexOf(op.client);
-      const yCenter = padTop + laneIdx * laneH + laneH / 2;
+      const lane = clients.indexOf(op.client);
+      const yc = padTop + lane * laneH + laneH / 2;
       const x1 = xOf(op.start);
-      const x2 = op.end != null ? Math.max(xOf(op.end), x1 + 12) : width - padRight;
+      const x2 = op.end != null ? Math.max(xOf(op.end), x1 + 14) : width - padRight;
       const barH = 26;
-      const yTop = yCenter - barH / 2;
+      const yt = yc - barH / 2;
 
-      let fill = "#2563eb";
-      let stroke = "#60a5fa";
+      let fill = "#dbeafe";
+      let stroke = "#3b82f6";
+      let textFill = "#1e3a8a";
       let dash = "";
       if (witnessSet.has(op.id)) {
-        fill = "#b91c1c";
-        stroke = "#f87171";
+        fill = "#fee2e2";
+        stroke = "#dc2626";
+        textFill = "#991b1b";
       } else if (op.status === "info") {
-        fill = "#6b21a8";
-        stroke = "#c084fc";
-        dash = 'stroke-dasharray="5 3"';
-      } else if (op.status === "fail") {
-        fill = "#475569";
-        stroke = "#94a3b8";
+        fill = "#f3e8ff";
+        stroke = "#9333ea";
+        textFill = "#581c87";
+        dash = 'stroke-dasharray="4 3"';
       }
 
-      const labelText = `${op.id}: ${op.label}`;
-      const maxChars = Math.max(6, Math.floor((x2 - x1 - 10) / 6.4));
-      const shortLbl = labelText.length > maxChars ? labelText.slice(0, maxChars - 1) + "…" : labelText;
+      const label = `${op.id}: ${op.label}`;
+      const maxChars = Math.max(6, Math.floor((x2 - x1 - 10) / 6.3));
+      const shortLbl = label.length > maxChars ? label.slice(0, maxChars - 1) + "…" : label;
 
-      parts.push(`<g class="op-bar" data-op-idx="${idx}">`);
-      parts.push(`<rect x="${x1}" y="${yTop}" width="${x2 - x1}" height="${barH}" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="1.5" ${dash} />`);
-      parts.push(`<text x="${x1 + 6}" y="${yCenter + 4}" fill="#f8fafc" font-size="11" font-family="monospace">${escapeHtml(shortLbl)}</text>`);
+      parts.push(`<g class="op-bar" data-idx="${idx}">`);
+      parts.push(`<rect x="${x1}" y="${yt}" width="${x2 - x1}" height="${barH}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="1.5" ${dash} />`);
+      parts.push(`<text x="${x1 + 6}" y="${yc + 4}" fill="${textFill}" font-size="11" font-weight="600" font-family="monospace">${esc(shortLbl)}</text>`);
 
       if (linPoints[op.id] !== undefined) {
         const lx = xOf(linPoints[op.id]);
-        parts.push(`<line x1="${lx}" y1="${yTop - 3}" x2="${lx}" y2="${yTop + barH + 3}" stroke="#22c55e" stroke-width="2" />`);
-        parts.push(`<circle cx="${lx}" cy="${yTop - 3}" r="3.5" fill="#22c55e" />`);
+        parts.push(`<line x1="${lx}" y1="${yt - 3}" x2="${lx}" y2="${yt + barH + 3}" stroke="#16a34a" stroke-width="2" />`);
+        parts.push(`<circle cx="${lx}" cy="${yt - 3}" r="3.5" fill="#16a34a" />`);
       }
-      parts.push(`</g>`);
+      parts.push("</g>");
     });
 
     parts.push("</svg>");
     container.innerHTML = parts.join("");
 
-    if (inspectorEl) {
-      inspectorEl.classList.add("hidden");
-      container.querySelectorAll(".op-bar").forEach((el) => {
-        el.addEventListener("click", () => {
-          const op = ops[Number(el.dataset.opIdx)];
-          const lp = linPoints[op.id];
-          const inWitness = witnessSet.has(op.id);
-          inspectorEl.innerHTML = `
-            <strong>${escapeHtml(op.id)}</strong> (${escapeHtml(op.client)}) ·
-            <code>${escapeHtml(op.label)}</code> ·
-            interval <code>[${op.start}, ${op.end == null ? "∞" : op.end}]</code> ·
-            status <code>${escapeHtml(op.status)}</code>
-            ${lp !== undefined ? ` · linearization point <code>t=${lp}</code>` : ""}
-            ${inWitness ? ' · <strong style="color:#fca5a5">IN MINIMAL WITNESS CORE</strong>' : ""}
-          `;
-          inspectorEl.classList.remove("hidden");
-        });
+    container.querySelectorAll(".op-bar").forEach((el) => {
+      el.addEventListener("click", () => {
+        const op = ops[Number(el.dataset.idx)];
+        const lp = linPoints[op.id];
+        inspector.innerHTML = `<strong>${esc(op.id)}</strong> (${esc(op.client)}) · ${esc(op.label)} · interval [${op.start}, ${op.end ?? "∞"}]${lp !== undefined ? ` · linearization point t=${lp}` : ""}${witnessSet.has(op.id) ? " · <strong>CONFLICT CORE</strong>" : ""}`;
+        inspector.classList.remove("hidden");
       });
-    }
+    });
   }
 
-  function renderDetails(container, titleEl, analysis) {
-    const lin = analysis.linearizability;
+  function renderAnalysis(data, updateEditor = true) {
+    state.currentAnalysis = data;
+    const lin = data.linearizability;
+    const hier = data.hierarchy;
+    const hero = $("hero-verdict");
+
     if (lin.linearizable === true) {
-      if (titleEl) titleEl.textContent = "Verified Linearization Order";
-      const steps = lin.global_linearization || [];
-      if (!steps.length) {
-        container.innerHTML = '<p class="hint">Empty history is vacuously linearizable.</p>';
-        return;
-      }
-      container.innerHTML = `
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Lin. Time</th>
-              <th>Client</th>
-              <th>Op ID</th>
-              <th>Operation</th>
-              <th>State Transition</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${steps
-              .map(
-                (s, idx) => `
-              <tr>
-                <td>${idx + 1}</td>
-                <td class="mono">t=${s.linearization_time}</td>
-                <td class="mono">${escapeHtml(s.client)}</td>
-                <td class="mono">${escapeHtml(s.op_id)}${s.was_indeterminate ? " (:info)" : ""}</td>
-                <td class="mono">${escapeHtml(s.label)}</td>
-                <td class="mono">${escapeHtml(s.state_before)} &rarr; ${escapeHtml(s.state_after)}</td>
-              </tr>`
-              )
-              .join("")}
-          </tbody>
-        </table>`;
-      return;
+      hero.className = "hero hero-ok";
+      hero.innerHTML = `
+        <div>
+          <p class="hero-title">Linearizable — No consistency bug found</p>
+          <p class="hero-sub">All ${lin.total_ops} operations fit a valid atomic order inside their real-time intervals (${lin.elapsed_ms} ms).</p>
+        </div>`;
+    } else if (lin.linearizable === false) {
+      const w = (lin.witnesses || [])[0];
+      hero.className = "hero hero-fail";
+      hero.innerHTML = `
+        <div>
+          <p class="hero-title">Bug Found: ${esc(w ? w.title : "Non-Linearizable Execution")}</p>
+          <p class="hero-sub">${esc(w ? w.explanation : "No valid atomic ordering exists.")}</p>
+        </div>`;
+    } else {
+      hero.className = "hero hero-warn";
+      hero.innerHTML = `
+        <div>
+          <p class="hero-title">Inconclusive (state limit reached)</p>
+          <p class="hero-sub">Explored ${lin.total_states_explored} states without finishing.</p>
+        </div>`;
     }
 
-    if (titleEl) titleEl.textContent = "Minimal Non-Linearizable Witness & Conflict Analysis";
-    const witnesses = lin.witnesses || [];
-    if (!witnesses.length) {
-      container.innerHTML = '<p class="hint">Verification did not produce a witness (timed out or inconclusive).</p>';
-      return;
-    }
+    renderTimeline(data);
 
-    container.innerHTML = witnesses
+    // Consistency hierarchy (collapsed)
+    $("strongest-label").textContent = hier.strongest_model || "—";
+    const tiers = [
+      { k: "Linearizability", ok: lin.linearizable === true },
+      { k: "Sequential", ok: Boolean(hier.sequential?.satisfied) },
+      { k: "Causal", ok: Boolean(hier.causal?.satisfied) },
+    ];
+    if (hier.session?.applicable) {
+      tiers.push({ k: "Read-Your-Writes", ok: Boolean(hier.session.read_your_writes?.satisfied) });
+      tiers.push({ k: "Monotonic Reads", ok: Boolean(hier.session.monotonic_reads?.satisfied) });
+    }
+    $("hierarchy-content").innerHTML = `<div class="tier-row">${tiers
       .map(
-        (w) => `
-      <div class="witness-card">
-        <h3>[${escapeHtml(w.anomaly_type)}] ${escapeHtml(w.title)}</h3>
-        <p>${escapeHtml(w.explanation)}</p>
-        <p><strong>Minimal Core (${w.minimal_op_ids.length} ops${w.verified_minimal ? ", 1-minimal verified" : ""}):</strong>
-          <code>${escapeHtml(w.minimal_op_ids.join(", "))}</code></p>
-        ${
-          (w.edges || []).length
-            ? `<div class="edge-list">${w.edges
-                .map(
-                  (e) =>
-                    `<span class="edge-chip">${escapeHtml(e.source)} &rarr; ${escapeHtml(e.target)} (${escapeHtml(e.label)})</span>`
-                )
-                .join("")}</div>`
-            : ""
-        }
+        (t) => `
+      <div class="tier-pill ${t.ok ? "ok" : "fail"}">
+        <div class="tier-k">${esc(t.k)}</div>
+        <div class="tier-v">${t.ok ? "Satisfied" : "Violated"}</div>
       </div>`
       )
-      .join("");
-  }
+      .join("")}</div>`;
 
-  function renderAnalysis(analysis, updateEditor = false) {
-    state.currentAnalysis = analysis;
-    const hist = analysis.history;
-    const lin = analysis.linearizability;
-    const hier = analysis.hierarchy;
-
-    $("history-title").textContent = hist.name || "Verification Verdict";
-    $("history-stats").textContent = `Model: ${lin.model} · ${lin.total_ops} operations · Strongest satisfied model: ${hier.strongest_model}`;
-    setVerdictBadge($("verdict-badge"), lin);
-    renderHierarchy(hier, lin);
-    renderTimeline($("timeline-wrap"), analysis, $("op-inspector"));
-    renderDetails($("detail-content"), $("detail-title"), analysis);
+    // Proof / Conflict details (collapsed)
+    if (lin.linearizable === true) {
+      const steps = lin.global_linearization || [];
+      $("detail-content").innerHTML = `<table class="simple-table">
+        <thead><tr><th>#</th><th>Time</th><th>Op</th><th>State</th></tr></thead>
+        <tbody>${steps
+          .map(
+            (s, i) => `
+          <tr>
+            <td>${i + 1}</td>
+            <td class="mono">t=${s.linearization_time}</td>
+            <td class="mono">${esc(s.client)} ${esc(s.op_id)}: ${esc(s.label)}</td>
+            <td class="mono">${esc(s.state_before)} &rarr; ${esc(s.state_after)}</td>
+          </tr>`
+          )
+          .join("")}</tbody>
+      </table>`;
+    } else {
+      const ws = lin.witnesses || [];
+      $("detail-content").innerHTML = ws
+        .map(
+          (w) => `
+        <p><strong>Minimal failing core (${w.minimal_op_ids.length} ops):</strong> <span class="mono">${esc(w.minimal_op_ids.join(", "))}</span></p>
+        <p class="muted">${(w.edges || []).map((e) => `${esc(e.source)} → ${esc(e.target)} (${esc(e.label)})`).join(" · ")}</p>`
+        )
+        .join("") || '<p class="muted">No witness details.</p>';
+    }
 
     if (updateEditor) {
-      $("model-select").value = hist.model || "kv";
-      $("history-editor").value = JSON.stringify(hist, null, 2);
+      $("model-select").value = data.history.model || "kv";
+      $("history-editor").value = JSON.stringify(data.history, null, 2);
     }
   }
 
-  async function loadPreset(presetId) {
+  function setActivePill(selector, attr, val) {
+    document.querySelectorAll(".pill-btn").forEach((b) => b.classList.remove("active"));
+    const match = document.querySelector(`${selector}[${attr}="${CSS.escape(val)}"]`);
+    if (match) match.classList.add("active");
+  }
+
+  async function loadPreset(id) {
     showError("");
+    state.activeProtocol = null;
+    $("repair-card").classList.add("hidden");
+    $("repair-result").classList.add("hidden");
+    $("sim-params-disclosure").classList.add("hidden");
+    setActivePill(".pill-btn", "data-preset-id", id);
+    const metaP = state.meta.presets.find((p) => p.id === id);
+    $("scenario-desc").textContent = metaP ? metaP.description : "";
     try {
-      const data = await apiGet(`/api/preset?id=${encodeURIComponent(presetId)}`);
-      const metaPreset = state.meta.presets.find((p) => p.id === presetId);
-      $("preset-desc").textContent = metaPreset ? metaPreset.description : "";
+      const data = await apiGet(`/api/preset?id=${encodeURIComponent(id)}`);
       renderAnalysis(data, true);
     } catch (err) {
-      showError(`Failed to load preset: ${err.message}`);
+      showError(err.message);
     }
   }
 
-  async function analyzeEditor() {
-    showError("");
-    try {
-      const raw = $("history-editor").value.trim();
-      const model = $("model-select").value;
-      let payload;
-      try {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          payload = { history: parsed, model };
-        } else {
-          payload = { raw, model };
-        }
-      } catch {
-        payload = { raw, model };
-      }
-      const data = await apiPost("/api/analyze", payload);
-      renderAnalysis(data, false);
-    } catch (err) {
-      showError(`Verification error: ${err.message}`);
-    }
-  }
-
-  async function exportCurrent() {
-    showError("");
-    if (!state.currentAnalysis) return;
-    try {
-      const fmt = $("export-format").value;
-      const data = await apiPost("/api/export", {
-        history: state.currentAnalysis.history,
-        format: fmt,
-      });
-      $("history-editor").value = data.content;
-    } catch (err) {
-      showError(`Export failed: ${err.message}`);
-    }
-  }
-
-  function renderProtocolForm(protocolId) {
-    const proto = state.meta.protocols.find((p) => p.id === protocolId);
-    if (!proto) return;
-    $("protocol-summary").textContent = proto.summary;
-    const form = $("sim-params-form");
-    form.innerHTML = proto.params
+  function renderSimParams(proto) {
+    $("sim-params-form").innerHTML = proto.params
       .map((p) => {
         const val = proto.defaults[p.name];
         if (p.type === "bool") {
-          return `
-            <label class="checkbox-row">
-              <input type="checkbox" name="${escapeHtml(p.name)}" ${val ? "checked" : ""} />
-              <span>${escapeHtml(p.label)}</span>
-            </label>`;
+          return `<label class="param-check"><input type="checkbox" name="${esc(p.name)}" ${val ? "checked" : ""} /> ${esc(p.label)}</label>`;
         }
-        return `
-          <div class="field-group">
-            <label for="sim-${escapeHtml(p.name)}">${escapeHtml(p.label)}</label>
-            <input id="sim-${escapeHtml(p.name)}" type="number" name="${escapeHtml(p.name)}"
-                   value="${escapeHtml(val)}" min="${p.min}" max="${p.max}" />
-          </div>`;
+        return `<label class="param-item">${esc(p.label)}<input type="number" name="${esc(p.name)}" value="${esc(val)}" min="${p.min}" max="${p.max}" /></label>`;
       })
       .join("");
   }
 
-  function collectSimParams() {
-    const params = {};
-    const form = $("sim-params-form");
-    form.querySelectorAll("input").forEach((inp) => {
-      if (inp.type === "checkbox") {
-        params[inp.name] = inp.checked;
-      } else {
-        params[inp.name] = Number(inp.value);
-      }
+  function readSimParams() {
+    const out = {};
+    $("sim-params-form").querySelectorAll("input").forEach((inp) => {
+      out[inp.name] = inp.type === "checkbox" ? inp.checked : Number(inp.value);
     });
-    return params;
+    return out;
   }
 
-  async function runSimulation() {
+  async function runProtocol(id, customParams = null) {
     showError("");
+    state.activeProtocol = id;
+    $("repair-result").classList.add("hidden");
+    setActivePill(".pill-btn.proto", "data-proto-id", id);
+    const proto = state.meta.protocols.find((p) => p.id === id);
+    $("scenario-desc").textContent = proto ? proto.summary : "";
+    if (!customParams && proto) {
+      renderSimParams(proto);
+      $("sim-params-disclosure").classList.remove("hidden");
+    }
+    const params = customParams || (proto ? proto.defaults : {});
+    state.activeParams = params;
     try {
-      const protocol = $("protocol-select").value;
-      const params = collectSimParams();
-      const data = await apiPost("/api/simulate", { protocol, params });
-      state.lastSimPayload = data;
-      $("btn-send-to-editor").disabled = false;
-
-      $("sim-title").textContent = data.history.name || protocol;
-      $("sim-stats").textContent = `Model: ${data.linearizability.model} · ${data.linearizability.total_ops} ops · Strongest: ${data.hierarchy.strongest_model}`;
-      setVerdictBadge($("sim-verdict-badge"), data.linearizability);
-
-      const recBox = $("sim-recommendation");
+      const data = await apiPost("/api/simulate", { protocol: id, params });
+      renderAnalysis(data, true);
       if (data.recommendation) {
-        recBox.innerHTML = `<strong>Recommended Repair:</strong> ${escapeHtml(data.recommendation.summary)}<br><span class="hint">Suggested params: <code>${escapeHtml(JSON.stringify(data.recommendation.recommended_params))}</code></span>`;
-        recBox.classList.remove("hidden");
+        $("repair-summary").textContent = data.recommendation.summary;
+        $("repair-card").classList.remove("hidden");
       } else {
-        recBox.classList.add("hidden");
+        $("repair-card").classList.add("hidden");
       }
-
-      $("sim-repair-results").classList.add("hidden");
-      renderTimeline($("sim-timeline-wrap"), data, null);
-      renderDetails($("sim-detail-content"), null, data);
     } catch (err) {
-      showError(`Simulation error: ${err.message}`);
+      showError(err.message);
     }
   }
 
-  async function runRepairVerification() {
+  async function verifyRepair() {
+    if (!state.activeProtocol) return;
     showError("");
     try {
-      const protocol = $("protocol-select").value;
-      const params = collectSimParams();
-      const data = await apiPost("/api/verify-repair", {
-        protocol,
-        original_params: params,
+      const rv = await apiPost("/api/verify-repair", {
+        protocol: state.activeProtocol,
+        original_params: state.activeParams || {},
         num_seeds: 10,
       });
-
-      const box = $("sim-repair-results");
-      box.innerHTML = `
-        <strong>Empirical 10-Seed Repair Verification:</strong>
-        Before repair: <strong>${data.before_passed}/${data.num_seeds}</strong> linearizable &rarr;
-        After repair: <strong>${data.after_passed}/${data.num_seeds}</strong> linearizable
-        ${data.all_repaired_passed ? " (ALL SEEDS VERIFIED LINEARIZABLE)" : ""}
-        <div class="seed-grid">
-          ${(data.seed_results || [])
-            .map(
-              (s) =>
-                `<div class="seed-cell">seed ${s.seed}: ${s.before_linearizable ? "PASS" : "FAIL"} &rarr; ${s.after_linearizable ? "PASS" : "FAIL"}</div>`
-            )
-            .join("")}
-        </div>`;
+      const box = $("repair-result");
+      box.textContent = `Verified across ${rv.num_seeds} random seeds: before fix ${rv.before_passed}/${rv.num_seeds} passed → after fix ${rv.after_passed}/${rv.num_seeds} linearizable.`;
       box.classList.remove("hidden");
-
-      if (data.sample_analysis) {
-        state.lastSimPayload = data.sample_analysis;
-        $("btn-send-to-editor").disabled = false;
-        setVerdictBadge($("sim-verdict-badge"), data.sample_analysis.linearizability);
-        renderTimeline($("sim-timeline-wrap"), data.sample_analysis, null);
-        renderDetails($("sim-detail-content"), null, data.sample_analysis);
+      if (rv.sample_analysis) {
+        renderAnalysis(rv.sample_analysis, true);
       }
     } catch (err) {
-      showError(`Repair verification error: ${err.message}`);
+      showError(err.message);
     }
-  }
-
-  function setupTabs() {
-    document.querySelectorAll(".tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const target = btn.dataset.tab;
-        document.querySelectorAll(".tab").forEach((b) => {
-          const active = b.dataset.tab === target;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        document.querySelectorAll(".tab-panel").forEach((p) => {
-          const active = p.id === `tab-${target}`;
-          p.classList.toggle("active", active);
-          p.classList.toggle("hidden", !active);
-        });
-      });
-    });
   }
 
   async function init() {
-    setupTabs();
     try {
       const meta = await apiGet("/api/meta");
       state.meta = meta;
-      $("version-badge").textContent = `v${meta.version}`;
-
-      $("preset-select").innerHTML = meta.presets
-        .map((p) => `<option value="${escapeHtml(p.id)}">[${escapeHtml(p.category)}] ${escapeHtml(p.name)}</option>`)
-        .join("");
 
       $("model-select").innerHTML = meta.models
-        .map((m) => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.display_name)}</option>`)
+        .map((m) => `<option value="${esc(m.name)}">${esc(m.display_name)}</option>`)
         .join("");
 
-      $("protocol-select").innerHTML = meta.protocols
-        .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
+      $("preset-pills").innerHTML = meta.presets
+        .map((p) => `<button class="pill-btn" type="button" data-preset-id="${esc(p.id)}">${esc(p.name)}</button>`)
         .join("");
+      $("preset-pills").querySelectorAll(".pill-btn").forEach((b) => {
+        b.addEventListener("click", () => loadPreset(b.dataset.presetId));
+      });
 
-      $("preset-select").addEventListener("change", (e) => loadPreset(e.target.value));
-      $("btn-load-preset").addEventListener("click", () => loadPreset($("preset-select").value));
-      $("btn-analyze").addEventListener("click", analyzeEditor);
-      $("btn-export").addEventListener("click", exportCurrent);
-      $("btn-format").addEventListener("click", () => {
+      $("protocol-pills").innerHTML = meta.protocols
+        .map((p) => `<button class="pill-btn proto" type="button" data-proto-id="${esc(p.id)}">${esc(p.name)}</button>`)
+        .join("");
+      $("protocol-pills").querySelectorAll(".pill-btn.proto").forEach((b) => {
+        b.addEventListener("click", () => runProtocol(b.dataset.protoId));
+      });
+
+      $("btn-rerun-sim").addEventListener("click", () => {
+        if (state.activeProtocol) runProtocol(state.activeProtocol, readSimParams());
+      });
+      $("btn-verify-repair").addEventListener("click", verifyRepair);
+
+      $("btn-verify-custom").addEventListener("click", async () => {
+        showError("");
         try {
-          const parsed = JSON.parse($("history-editor").value);
-          $("history-editor").value = JSON.stringify(parsed, null, 2);
-          showError("");
+          const raw = $("history-editor").value.trim();
+          const model = $("model-select").value;
+          let payload = { raw, model };
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              payload = { history: parsed, model };
+            }
+          } catch {}
+          const data = await apiPost("/api/analyze", payload);
+          renderAnalysis(data, false);
         } catch (err) {
-          showError(`Not valid JSON: ${err.message}`);
+          showError(err.message);
         }
       });
 
-      $("protocol-select").addEventListener("change", (e) => renderProtocolForm(e.target.value));
-      $("btn-simulate").addEventListener("click", runSimulation);
-      $("btn-verify-repair").addEventListener("click", runRepairVerification);
-      $("btn-send-to-editor").addEventListener("click", () => {
-        if (!state.lastSimPayload) return;
-        document.querySelector('.tab[data-tab="verifier"]').click();
-        renderAnalysis(state.lastSimPayload, true);
+      $("btn-export").addEventListener("click", async () => {
+        if (!state.currentAnalysis) return;
+        showError("");
+        try {
+          const exp = await apiPost("/api/export", {
+            history: state.currentAnalysis.history,
+            format: $("export-format").value,
+          });
+          $("history-editor").value = exp.content;
+        } catch (err) {
+          showError(err.message);
+        }
       });
 
-      renderProtocolForm(meta.protocols[0].id);
       await loadPreset(meta.presets[0].id);
     } catch (err) {
-      showError(`Failed to initialize LinProof workbench: ${err.message}`);
+      showError(`Failed to initialize LinProof: ${err.message}`);
     }
   }
 
